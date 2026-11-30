@@ -1,53 +1,124 @@
 using System;
+using System.Data;
+using System.Data.SqlClient;
 using System.Drawing;
 using System.Windows.Forms;
 
 namespace BikeRentalApp
 {
-    public class MainForm : Form
+    public class DirectoriesForm : Form
     {
-        public MainForm()
-        {
-            Text = "АИС «Пункт велопроката» — Седов А.Д. (03327)";
-            Size = new Size(520, 380);
-            StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
+        private ComboBox cmbTables;
+        private DataGridView dgvData;
+        private BindingSource bindingSource;
+        private SqlDataAdapter dataAdapter;
+        private DataTable currentTable;
 
-            Label lblTitle = new Label
+        public DirectoriesForm()
+        {
+            Text = "Управление справочниками (Клиенты, Велосипеды, Модели, Станции, Тарифы)";
+            Size = new Size(950, 560);
+            StartPosition = FormStartPosition.CenterParent;
+
+            Panel topPanel = new Panel { Dock = DockStyle.Top, Height = 55 };
+            Label lblSelect = new Label { Text = "Справочник:", Location = new Point(15, 18), AutoSize = true };
+
+            cmbTables = new ComboBox
             {
-                Text = "Информационная система велопроката",
-                Font = new Font("Segoe UI", 14, FontStyle.Bold),
-                AutoSize = false,
-                TextAlign = ContentAlignment.MiddleCenter,
-                Dock = DockStyle.Top,
-                Height = 60
+                Location = new Point(105, 14),
+                Width = 220,
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            cmbTables.Items.AddRange(new object[] { "Clients", "Stations", "Models", "Tariffs", "Bicycles" });
+            cmbTables.SelectedIndexChanged += (s, e) => LoadSelectedTable();
+
+            Button btnSave = new Button { Text = "Сохранить изменения", Location = new Point(345, 12), Size = new Size(160, 30) };
+            btnSave.Click += BtnSave_Click;
+
+            Button btnDelete = new Button { Text = "Удалить строку", Location = new Point(515, 12), Size = new Size(140, 30) };
+            btnDelete.Click += BtnDelete_Click;
+
+            Button btnRefresh = new Button { Text = "Обновить", Location = new Point(665, 12), Size = new Size(110, 30) };
+            btnRefresh.Click += (s, e) => LoadSelectedTable();
+
+            topPanel.Controls.AddRange(new Control[] { lblSelect, cmbTables, btnSave, btnDelete, btnRefresh });
+
+            bindingSource = new BindingSource();
+            dgvData = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                DataSource = bindingSource,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect
             };
 
-            Button btnDirectories = CreateMenuButton("Справочники системы (CRUD)", 80);
-            btnDirectories.Click += (s, e) => new DirectoriesForm().ShowDialog();
+            Controls.Add(dgvData);
+            Controls.Add(topPanel);
 
-            Button btnRentals = CreateMenuButton("Оформление выдачи и возврата велосипедов", 150);
-            btnRentals.Click += (s, e) => new RentalForm().ShowDialog();
-
-            Button btnReports = CreateMenuButton("Отчеты и статистика проката", 220);
-            btnReports.Click += (s, e) => new ReportsForm().ShowDialog();
-
-            Button btnExit = CreateMenuButton("Выход", 290);
-            btnExit.Click += (s, e) => Close();
-
-            Controls.AddRange(new Control[] { lblTitle, btnDirectories, btnRentals, btnReports, btnExit });
+            cmbTables.SelectedIndex = 0;
         }
 
-        private Button CreateMenuButton(string text, int top)
+        private void LoadSelectedTable()
         {
-            return new Button
+            try
             {
-                Text = text,
-                Font = new Font("Segoe UI", 10),
-                Size = new Size(420, 48),
-                Location = new Point(45, top)
-            };
+                string tableName = cmbTables.SelectedItem.ToString();
+                string sql = $"SELECT * FROM {tableName}";
+
+                dataAdapter = new SqlDataAdapter(sql, DatabaseHelper.ConnectionString);
+                SqlCommandBuilder builder = new SqlCommandBuilder(dataAdapter);
+
+                currentTable = new DataTable();
+                dataAdapter.Fill(currentTable);
+                bindingSource.DataSource = currentTable;
+
+                if (dgvData.Columns.Count > 0)
+                    dgvData.Columns[0].ReadOnly = true;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Ошибка загрузки справочника: " + ex.Message, "Ошибка БД", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void BtnSave_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                Validate();
+                bindingSource.EndEdit();
+                dataAdapter.Update(currentTable);
+                MessageBox.Show("Изменения успешно сохранены в базе данных.", "Успех", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (SqlException sqlEx)
+            {
+                MessageBox.Show("Ошибка ограничения целостности БД (проверьте корректность значений и внешних ключей):\n" + sqlEx.Message,
+                    "Ошибка SQL Server", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Ошибка сохранения: " + ex.Message, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void BtnDelete_Click(object sender, EventArgs e)
+        {
+            if (bindingSource.Current == null) return;
+
+            if (MessageBox.Show("Удалить выбранную запись?", "Подтверждение", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            {
+                try
+                {
+                    bindingSource.RemoveCurrent();
+                    dataAdapter.Update(currentTable);
+                }
+                catch (SqlException)
+                {
+                    MessageBox.Show("Невозможно удалить запись, так как на нее ссылаются записи в других таблицах (сработала защита внешнего ключа).",
+                        "Запрет удаления", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    LoadSelectedTable();
+                }
+            }
         }
     }
 }
