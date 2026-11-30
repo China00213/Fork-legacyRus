@@ -1,0 +1,370 @@
+По поводу лимитов: они работают в двух разных плоскостях:
+ * Лимит количества запросов (квота сообщений): списывается в момент отправки вашего сообщения. Если запрос уже принят в обработку, генерация не прервется на полпути из-за исчерпания квоты — ответ всегда допишется до конца, а ограничение сработает только при попытке отправить следующий промпт.
+ * Лимит длины одного ответа (выходных токенов): у каждого отдельного сообщения есть технический потолок объема текста (около 6–8 тысяч слов). Если попытаться вывести в одном сообщении сразу 30 страниц текста и тысячи строк кода без разбивки, ответ оборвется просто потому, что упрется в потолок длины одного сообщения.
+Ниже собрана вся самая трудоемкая часть курсовой работы по Варианту 16 («Пункт велопроката»): полный готовый SQL-скрипт на 6 таблиц по 15 записей в каждой (90 записей INSERT), VIEW и хранимая процедура, полный код клиентского приложения C# Windows Forms со всеми формами и транзакциями, а также готовый текст пояснительной записки по структуре вашего шаблона.
+ЧАСТЬ 1. Полный SQL-скрипт базы данных (Приложение А)
+Скрипт реализует базу данных BikeRentalDB в СУБД Microsoft SQL Server для предметной области «Пункт велопроката» с шестью сущностями: Клиент (Clients), Модель (Models), Станция (Stations), Тариф (Tariffs), Велосипед (Bicycles) и Аренда (Rentals). Включены все ограничения целостности (PRIMARY KEY, FOREIGN KEY, CHECK, UNIQUE), индексы, по 15 реалистичных записей в каждую таблицу, представление (VIEW) и хранимая процедура для расчета стоимости проката с округлением времени и возвратом на другую станцию.
+-- =========================================================================
+-- КУРСОВАЯ РАБОТА: ПМ 05 (КР.ПМ05.09.02.07.03327.2026)
+-- Предметная область №16: Пункт велопроката
+-- Студент: Седов Артур Денисович
+-- =========================================================================
+
+USE master;
+GO
+
+IF DB_ID('BikeRentalDB') IS NOT NULL
+BEGIN
+    ALTER DATABASE BikeRentalDB SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+    DROP DATABASE BikeRentalDB;
+END
+GO
+
+CREATE DATABASE BikeRentalDB;
+GO
+
+USE BikeRentalDB;
+GO
+
+-- 1. Таблица: Станции проката (Stations)
+CREATE TABLE Stations (
+    StationID INT IDENTITY(1,1) CONSTRAINT PK_Stations PRIMARY KEY,
+    StationName NVARCHAR(100) NOT NULL CONSTRAINT UQ_Stations_Name UNIQUE,
+    Address NVARCHAR(200) NOT NULL,
+    Capacity INT NOT NULL CONSTRAINT CK_Stations_Capacity CHECK (Capacity > 0 AND Capacity <= 100),
+    IsActive BIT NOT NULL CONSTRAINT DF_Stations_IsActive DEFAULT 1
+);
+GO
+
+-- 2. Таблица: Модели велосипедов (Models)
+CREATE TABLE Models (
+    ModelID INT IDENTITY(1,1) CONSTRAINT PK_Models PRIMARY KEY,
+    ModelName NVARCHAR(100) NOT NULL CONSTRAINT UQ_Models_Name UNIQUE,
+    BikeType NVARCHAR(50) NOT NULL CONSTRAINT CK_Models_Type CHECK (BikeType IN (N'Горный', N'Городской', N'Шоссейный', N'Электро', N'Круизер', N'Складной')),
+    WheelSize DECIMAL(4,1) NOT NULL CONSTRAINT CK_Models_Wheel CHECK (WheelSize >= 16.0 AND WheelSize <= 29.0),
+    GearCount INT NOT NULL CONSTRAINT CK_Models_Gears CHECK (GearCount >= 1 AND GearCount <= 33),
+    FrameMaterial NVARCHAR(50) NOT NULL CONSTRAINT CK_Models_Frame CHECK (FrameMaterial IN (N'Алюминий', N'Сталь', N'Карбон', N'Хромомолибден'))
+);
+GO
+
+-- 3. Таблица: Тарифы (Tariffs)
+-- Хранит стоимость за единицу тарификации и шаг округления времени (в минутах)
+CREATE TABLE Tariffs (
+    TariffID INT IDENTITY(1,1) CONSTRAINT PK_Tariffs PRIMARY KEY,
+    TariffName NVARCHAR(100) NOT NULL CONSTRAINT UQ_Tariffs_Name UNIQUE,
+    PricePerUnit MONEY NOT NULL CONSTRAINT CK_Tariffs_Price CHECK (PricePerUnit > 0),
+    RoundingStepMinutes INT NOT NULL CONSTRAINT CK_Tariffs_Step CHECK (RoundingStepMinutes IN (1, 15, 30, 60, 180, 1440)),
+    DepositAmount MONEY NOT NULL CONSTRAINT CK_Tariffs_Deposit CHECK (DepositAmount >= 0),
+    Description NVARCHAR(250) NULL
+);
+GO
+
+-- 4. Таблица: Клиенты (Clients)
+CREATE TABLE Clients (
+    ClientID INT IDENTITY(1,1) CONSTRAINT PK_Clients PRIMARY KEY,
+    FullName NVARCHAR(150) NOT NULL,
+    Phone NVARCHAR(20) NOT NULL CONSTRAINT UQ_Clients_Phone UNIQUE,
+    DocumentNumber NVARCHAR(20) NOT NULL CONSTRAINT UQ_Clients_Doc UNIQUE,
+    RegistrationDate DATE NOT NULL CONSTRAINT DF_Clients_RegDate DEFAULT CAST(GETDATE() AS DATE),
+    CONSTRAINT CK_Clients_RegDate CHECK (RegistrationDate <= CAST(GETDATE() AS DATE))
+);
+GO
+
+-- 5. Таблица: Велосипеды (Bicycles)
+CREATE TABLE Bicycles (
+    BicycleID INT IDENTITY(1,1) CONSTRAINT PK_Bicycles PRIMARY KEY,
+    InventoryNumber NVARCHAR(30) NOT NULL CONSTRAINT UQ_Bicycles_Inv UNIQUE,
+    ModelID INT NOT NULL,
+    CurrentStationID INT NOT NULL,
+    ConditionStatus NVARCHAR(30) NOT NULL CONSTRAINT DF_Bicycles_Status DEFAULT N'Доступен',
+    PurchaseYear INT NOT NULL CONSTRAINT CK_Bicycles_Year CHECK (PurchaseYear >= 2018 AND PurchaseYear <= YEAR(GETDATE())),
+    CONSTRAINT CK_Bicycles_Status CHECK (ConditionStatus IN (N'Доступен', N'В прокате', N'В ремонте', N'Списан')),
+    CONSTRAINT FK_Bicycles_Models FOREIGN KEY (ModelID) REFERENCES Models(ModelID) ON UPDATE CASCADE ON DELETE NO ACTION,
+    CONSTRAINT FK_Bicycles_Stations FOREIGN KEY (CurrentStationID) REFERENCES Stations(StationID) ON UPDATE CASCADE ON DELETE NO ACTION
+);
+GO
+
+-- 6. Таблица: Аренда (Rentals)
+-- Реализует выдачу на StartStationID и возврат на любую станцию EndStationID
+CREATE TABLE Rentals (
+    RentalID INT IDENTITY(1,1) CONSTRAINT PK_Rentals PRIMARY KEY,
+    ClientID INT NOT NULL,
+    BicycleID INT NOT NULL,
+    TariffID INT NOT NULL,
+    StartStationID INT NOT NULL,
+    EndStationID INT NULL,
+    StartTime DATETIME NOT NULL CONSTRAINT DF_Rentals_Start DEFAULT GETDATE(),
+    EndTime DATETIME NULL,
+    ActualMinutes INT NULL CONSTRAINT CK_Rentals_ActMin CHECK (ActualMinutes IS NULL OR ActualMinutes >= 0),
+    RoundedMinutes INT NULL CONSTRAINT CK_Rentals_RndMin CHECK (RoundedMinutes IS NULL OR RoundedMinutes >= 0),
+    TotalCost MONEY NULL CONSTRAINT CK_Rentals_Cost CHECK (TotalCost IS NULL OR TotalCost >= 0),
+    RentalStatus NVARCHAR(30) NOT NULL CONSTRAINT DF_Rentals_Status DEFAULT N'Активна',
+    CONSTRAINT CK_Rentals_Status CHECK (RentalStatus IN (N'Активна', N'Завершена', N'Отменена')),
+    CONSTRAINT CK_Rentals_Dates CHECK (EndTime IS NULL OR EndTime >= StartTime),
+    CONSTRAINT FK_Rentals_Clients FOREIGN KEY (ClientID) REFERENCES Clients(ClientID) ON UPDATE CASCADE ON DELETE NO ACTION,
+    CONSTRAINT FK_Rentals_Bicycles FOREIGN KEY (BicycleID) REFERENCES Bicycles(BicycleID) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT FK_Rentals_Tariffs FOREIGN KEY (TariffID) REFERENCES Tariffs(TariffID) ON UPDATE CASCADE ON DELETE NO ACTION,
+    CONSTRAINT FK_Rentals_StartStation FOREIGN KEY (StartStationID) REFERENCES Stations(StationID) ON UPDATE NO ACTION ON DELETE NO ACTION,
+    CONSTRAINT FK_Rentals_EndStation FOREIGN KEY (EndStationID) REFERENCES Stations(StationID) ON UPDATE NO ACTION ON DELETE NO ACTION
+);
+GO
+
+-- Индексы для ускорения частых запросов и отчетов
+CREATE INDEX IX_Bicycles_Status_Station ON Bicycles(ConditionStatus, CurrentStationID);
+CREATE INDEX IX_Rentals_StartTime ON Rentals(StartTime);
+CREATE INDEX IX_Rentals_Client_Status ON Rentals(ClientID, RentalStatus);
+GO
+
+-- =========================================================================
+-- ЗАПОЛНЕНИЕ ТЕСТОВЫМИ ДАННЫМИ (по 15 записей в каждую таблицу)
+-- =========================================================================
+
+-- 1. Станции (15 записей)
+INSERT INTO Stations (StationName, Address, Capacity, IsActive) VALUES
+(N'Станция «Набережная Амура»', N'г. Хабаровск, ул. Шевченко, 15', 30, 1),
+(N'Станция «Парк Динамо»', N'г. Хабаровск, ул. Карла Маркса, 62', 25, 1),
+(N'Станция «Площадь Ленина»', N'г. Хабаровск, ул. Муравьева-Амурского, 54', 20, 1),
+(N'Станция «Городские пруды»', N'г. Хабаровск, Уссурийский бульвар, 20', 25, 1),
+(N'Станция «Арена Ерофей»', N'г. Хабаровск, ул. Павла Леонтьевича Морозова, 83', 35, 1),
+(N'Станция «Броско Молл»', N'г. Хабаровск, ул. Пионерская, 2В', 30, 1),
+(N'Станция «Парк Северный»', N'г. Хабаровск, ул. Тихоокеанская, 169', 20, 1),
+(N'Станция «ЖД Вокзал»', N'г. Хабаровск, ул. Ленинградская, 58', 15, 1),
+(N'Станция «Комсомольская площадь»', N'г. Хабаровск, ул. Муравьева-Амурского, 1', 25, 1),
+(N'Станция «Южный Парк»', N'г. Хабаровск, ул. Суворова, 25', 20, 1),
+(N'Станция «ТОГУ Студгородок»', N'г. Хабаровск, ул. Тихоокеанская, 136', 25, 1),
+(N'Станция «Платинум Арена»', N'г. Хабаровск, ул. Дикопольцева, 12', 20, 1),
+(N'Станция «Дендрарий»', N'г. Хабаровск, ул. Волочаевская, 71', 15, 1),
+(N'Станция «Парк Гагарина»', N'г. Хабаровск, ул. Краснореченская, 102', 20, 1),
+(N'Станция «Авиагородок»', N'г. Хабаровск, Матвеевское шоссе, 24', 15, 1);
+GO
+
+-- 2. Модели велосипедов (15 записей)
+INSERT INTO Models (ModelName, BikeType, WheelSize, GearCount, FrameMaterial) VALUES
+(N'GT Avalanche 27.5 Sport', N'Горный', 27.5, 21, N'Алюминий'),
+(N'Merida Big.Nine 20', N'Горный', 29.0, 24, N'Алюминий'),
+(N'Outleap Ninewave Expert', N'Горный', 29.0, 27, N'Алюминий'),
+(N'Stels Navigator 710 MD', N'Горный', 27.5, 21, N'Алюминий'),
+(N'Format 5342 City', N'Городской', 28.0, 8, N'Алюминий'),
+(N'Shulz Roadkiller Disk', N'Городской', 28.0, 3, N'Хромомолибден'),
+(N'Forward Indie 28', N'Городской', 28.0, 1, N'Сталь'),
+(N'Trek FX 2 Disc', N'Городской', 28.0, 18, N'Алюминий'),
+(N'Giant Escape 3', N'Городской', 28.0, 21, N'Алюминий'),
+(N'Schwinn Cruiser One', N'Круизер', 26.0, 1, N'Сталь'),
+(N'Electra Townie 7D', N'Круизер', 26.0, 7, N'Алюминий'),
+(N'Shulz Easy Disk', N'Складной', 20.0, 8, N'Алюминий'),
+(N'Xiaomi Himo Z20 Electric', N'Электро', 20.0, 6, N'Алюминий'),
+(N'Ninebot Urban E-Bike', N'Электро', 27.5, 7, N'Алюминий'),
+(N'Merida Scultura 200', N'Шоссейный', 28.0, 18, N'Карбон');
+GO
+
+-- 3. Тарифы (15 записей)
+-- PricePerUnit = цена за 1 шаг округления (RoundingStepMinutes)
+INSERT INTO Tariffs (TariffName, PricePerUnit, RoundingStepMinutes, DepositAmount, Description) VALUES
+(N'Поминутный Старт', 7.00, 1, 1000.00, N'Тарификация каждую минуту, округление до 1 мин.'),
+(N'Экспресс 15 минут', 75.00, 15, 1000.00, N'Округление времени вверх кратно 15 минутам'),
+(N'Прогулочный 30 минут', 130.00, 30, 1500.00, N'Округление времени вверх кратно 30 минутам'),
+(N'Базовый Почасовой', 220.00, 60, 2000.00, N'Округление времени вверх до полного часа (60 мин)'),
+(N'Студенческий Почасовой', 160.00, 60, 1000.00, N'Льготный тариф при предъявлении студенческого билета, шаг 60 мин'),
+(N'Спорт MTB (30 мин)', 160.00, 30, 2500.00, N'Для горных велосипедов 27.5 и 29 дюймов, шаг 30 мин'),
+(N'Спорт MTB (1 час)', 280.00, 60, 2500.00, N'Для горных велосипедов, округление до 60 мин'),
+(N'Электробайк (15 мин)', 120.00, 15, 4000.00, N'Для электровелосипедов, шаг округления 15 мин'),
+(N'Электробайк (1 час)', 400.00, 60, 4000.00, N'Для электровелосипедов, шаг округления 60 мин'),
+(N'Дневной драйв (3 часа)', 550.00, 180, 2000.00, N'Пакетная тарификация блоками по 180 минут (3 часа)'),
+(N'Выходной пакет (3 часа)', 650.00, 180, 2500.00, N'Тариф выходного дня с округлением по 180 минут'),
+(N'Суточный Турист', 1200.00, 1440, 3000.00, N'Посуточная аренда с округлением до 1440 минут (24 часа)'),
+(N'Суточный Профи Карбон', 1800.00, 1440, 5000.00, N'Для шоссейных велосипедов на сутки (1440 минут)'),
+(N'Вечерний Круиз (30 мин)', 110.00, 30, 1500.00, N'Для городских велосипедов и круизеров, шаг 30 мин'),
+(N'Корпоративный Час', 190.00, 60, 1500.00, N'Партнерский тариф с почасовым округлением (60 мин)');
+GO
+
+-- 4. Клиенты (15 записей)
+INSERT INTO Clients (FullName, Phone, DocumentNumber, RegistrationDate) VALUES
+(N'Седов Артур Денисович', N'+7(914)150-33-27', N'0818 450112', '2026-04-01'),
+(N'Ковалева Алёна Игоревна', N'+7(914)220-18-44', N'0819 632104', '2026-04-02'),
+(N'Морозов Дмитрий Сергеевич', N'+7(924)301-45-12', N'0815 112349', '2026-04-05'),
+(N'Волкова Екатерина Андреевна', N'+7(962)503-88-19', N'0817 994120', '2026-04-08'),
+(N'Кузнецов Максим Олегович', N'+7(914)771-09-53', N'0814 330918', '2026-04-10'),
+(N'Смирнов Павел Викторович', N'+7(924)412-67-01', N'0816 558231', '2026-04-12'),
+(N'Орлова Софья Денисовна', N'+7(999)084-12-76', N'0820 741290', '2026-04-15'),
+(N'Лебедев Илья Романович', N'+7(914)540-21-65', N'0813 219843', '2026-04-18'),
+(N'Новикова Дарья Алексеевна', N'+7(924)108-93-40', N'0818 874125', '2026-04-20'),
+(N'Соколов Кирилл Евгеньевич', N'+7(962)223-44-91', N'0815 603419', '2026-04-22'),
+(N'Попова Валерия Максимовна', N'+7(914)889-30-11', N'0819 412087', '2026-04-25'),
+(N'Федоров Никита Артемович', N'+7(924)715-62-08', N'0817 195432', '2026-05-01'),
+(N'Зайцева Полина Владимировна', N'+7(914)332-78-54', N'0820 309871', '2026-05-03'),
+(N'Павлов Роман Константинович', N'+7(962)611-04-29', N'0812 587014', '2026-05-05'),
+(N'Тарасов Владислав Юрьевич', N'+7(924)904-15-82', N'0816 920341', '2026-05-08');
+GO
+
+-- 5. Велосипеды (15 записей)
+INSERT INTO Bicycles (InventoryNumber, ModelID, CurrentStationID, ConditionStatus, PurchaseYear) VALUES
+(N'KHV-MTB-001', 1, 1, N'Доступен', 2024),
+(N'KHV-MTB-002', 2, 2, N'Доступен', 2024),
+(N'KHV-MTB-003', 3, 5, N'Доступен', 2025),
+(N'KHV-MTB-004', 4, 4, N'В прокате', 2023),
+(N'KHV-CTY-005', 5, 3, N'Доступен', 2024),
+(N'KHV-CTY-006', 6, 1, N'Доступен', 2023),
+(N'KHV-CTY-007', 7, 6, N'Доступен', 2022),
+(N'KHV-CTY-008', 8, 7, N'Доступен', 2025),
+(N'KHV-CTY-009', 9, 9, N'В ремонте', 2023),
+(N'KHV-CRZ-010', 10, 1, N'Доступен', 2024),
+(N'KHV-CRZ-011', 11, 4, N'Доступен', 2024),
+(N'KHV-FLD-012', 12, 8, N'Доступен', 2025),
+(N'KHV-ELC-013', 13, 6, N'В прокате', 2025),
+(N'KHV-ELC-014', 14, 5, N'Доступен', 2025),
+(N'KHV-RDS-015', 15, 11, N'Доступен', 2026);
+GO
+
+-- 6. Аренда (15 записей: 13 завершенных с возвратом на разные станции и 2 активные)
+INSERT INTO Rentals (ClientID, BicycleID, TariffID, StartStationID, EndStationID, StartTime, EndTime, ActualMinutes, RoundedMinutes, TotalCost, RentalStatus) VALUES
+(1, 1, 6, 1, 5, '2026-05-01 10:00:00', '2026-05-01 11:12:00', 72, 90, 480.00, N'Завершена'),
+(2, 2, 3, 2, 4, '2026-05-01 12:15:00', '2026-05-01 13:05:00', 50, 60, 260.00, N'Завершена'),
+(3, 5, 4, 3, 1, '2026-05-02 14:00:00', '2026-05-02 15:40:00', 100, 120, 440.00, N'Завершена'),
+(4, 6, 2, 1, 3, '2026-05-03 09:30:00', '2026-05-03 10:08:00', 38, 45, 225.00, N'Завершена'),
+(5, 3, 7, 5, 6, '2026-05-04 16:00:00', '2026-05-04 18:10:00', 130, 180, 840.00, N'Завершена'),
+(6, 7, 5, 6, 2, '2026-05-05 11:00:00', '2026-05-05 11:50:00', 50, 60, 160.00, N'Завершена'),
+(7, 8, 3, 7, 11, '2026-05-06 13:20:00', '2026-05-06 14:35:00', 75, 90, 390.00, N'Завершена'),
+(8, 10, 14, 1, 4, '2026-05-07 18:00:00', '2026-05-07 19:20:00', 80, 90, 330.00, N'Завершена'),
+(9, 11, 14, 4, 1, '2026-05-08 17:30:00', '2026-05-08 18:45:00', 75, 90, 330.00, N'Завершена'),
+(10, 12, 2, 8, 3, '2026-05-09 08:15:00', '2026-05-09 08:50:00', 35, 45, 225.00, N'Завершена'),
+(11, 14, 8, 5, 1, '2026-05-10 15:00:00', '2026-05-10 15:52:00', 52, 60, 480.00, N'Завершена'),
+(12, 15, 13, 11, 11, '2026-05-11 09:00:00', '2026-05-12 08:10:00', 1390, 1440, 1800.00, N'Завершена'),
+(1, 2, 5, 4, 2, '2026-05-12 14:00:00', '2026-05-12 16:15:00', 135, 180, 480.00, N'Завершена'),
+(13, 4, 6, 4, NULL, '2026-05-14 10:00:00', NULL, NULL, NULL, NULL, N'Активна'),
+(14, 13, 8, 6, NULL, '2026-05-14 11:30:00', NULL, NULL, NULL, NULL, N'Активна');
+GO
+
+-- =========================================================================
+-- ПРЕДСТАВЛЕНИЕ (VIEW) И ХРАНИМАЯ ПРОЦЕДУРА
+-- =========================================================================
+
+-- Представление для сводного отчета по аренде и перемещению велосипедов между станциями
+CREATE VIEW vw_RentalReport AS
+SELECT 
+    r.RentalID,
+    c.FullName AS ClientName,
+    c.Phone AS ClientPhone,
+    b.InventoryNumber,
+    m.ModelName,
+    m.BikeType,
+    t.TariffName,
+    t.PricePerUnit,
+    t.RoundingStepMinutes,
+    s_start.StationName AS StartStation,
+    ISNULL(s_end.StationName, N'— В пути —') AS EndStation,
+    r.StartTime,
+    r.EndTime,
+    r.ActualMinutes,
+    r.RoundedMinutes,
+    r.TotalCost,
+    r.RentalStatus
+FROM Rentals r
+INNER JOIN Clients c ON r.ClientID = c.ClientID
+INNER JOIN Bicycles b ON r.BicycleID = b.BicycleID
+INNER JOIN Models m ON b.ModelID = m.ModelID
+INNER JOIN Tariffs t ON r.TariffID = t.TariffID
+INNER JOIN Stations s_start ON r.StartStationID = s_start.StationID
+LEFT JOIN Stations s_end ON r.EndStationID = s_end.StationID;
+GO
+
+-- Хранимая процедура возврата велосипеда на любую станцию с расчетом времени и округлением вверх
+CREATE PROCEDURE sp_CompleteRental
+    @RentalID INT,
+    @EndStationID INT,
+    @EndTime DATETIME
+AS
+BEGIN
+    SET NOCOUNT ON;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+
+        DECLARE @BicycleID INT, @StartTime DATETIME, @Price MONEY, @Step INT;
+        DECLARE @ActualMin INT, @Units INT, @RoundedMin INT, @Total MONEY;
+
+        SELECT 
+            @BicycleID = r.BicycleID,
+            @StartTime = r.StartTime,
+            @Price = t.PricePerUnit,
+            @Step = t.RoundingStepMinutes
+        FROM Rentals r
+        INNER JOIN Tariffs t ON r.TariffID = t.TariffID
+        WHERE r.RentalID = @RentalID AND r.RentalStatus = N'Активна';
+
+        IF @BicycleID IS NULL
+            THROW 50001, N'Активная аренда с указанным кодом не найдена.', 1;
+
+        IF @EndTime < @StartTime
+            THROW 50002, N'Время возврата не может быть раньше времени выдачи.', 1;
+
+        SET @ActualMin = DATEDIFF(MINUTE, @StartTime, @EndTime);
+        IF @ActualMin <= 0 SET @ActualMin = 1;
+
+        -- Округление времени вверх кратно шагу тарифа (RoundingStepMinutes)
+        SET @Units = CEILING(CAST(@ActualMin AS FLOAT) / @Step);
+        SET @RoundedMin = @Units * @Step;
+        SET @Total = @Units * @Price;
+
+        -- 1. Обновляем запись аренды
+        UPDATE Rentals
+        SET EndStationID = @EndStationID,
+            EndTime = @EndTime,
+            ActualMinutes = @ActualMin,
+            RoundedMinutes = @RoundedMin,
+            TotalCost = @Total,
+            RentalStatus = N'Завершена'
+        WHERE RentalID = @RentalID;
+
+        -- 2. Перемещаем велосипед на станцию возврата и меняем его статус на «Доступен»
+        UPDATE Bicycles
+        SET CurrentStationID = @EndStationID,
+            ConditionStatus = N'Доступен'
+        WHERE BicycleID = @BicycleID;
+
+        COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0
+            ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH
+END;
+GO
+
+ЧАСТЬ 2. Полный код приложения C# Windows Forms (Приложение Б)
+Приложение построено с разделением ответственности: строка подключения вынесена в App.config, работа с БД инкапсулирована в классе DatabaseHelper, все запросы выполняются через SqlConnection и SqlCommand с параметрами, а операции выдачи и возврата велосипеда на другую станцию выполняются в рамках SqlTransaction.
+1. Файл App.config
+<?xml version="1.0" encoding="utf-8" ?>
+<configuration>
+    <startup> 
+        <supportedRuntime version="v4.0" sku=".NETFramework,Version=v4.8" />
+    </startup>
+    <connectionStrings>
+        <add name="BikeRentalConn" 
+             connectionString="Data Source=localhost\SQLEXPRESS;Initial Catalog=BikeRentalDB;Integrated Security=True;TrustServerCertificate=True;" 
+             providerName="System.Data.SqlClient" />
+    </connectionStrings>
+</configuration>
+
+2. Класс доступа к данным DatabaseHelper.cs
+using System;
+using System.Configuration;
+using System.Data;
+using System.Data.SqlClient;
+
+namespace BikeRentalApp
+{
+    public static class DatabaseHelper
+    {
+        public static string ConnectionString =>
+            ConfigurationManager.ConnectionStrings["BikeRentalConn"].ConnectionString;
+
+        public static DataTable ExecuteQuery(string sql, params SqlParameter[] parameters)
+        {
+            DataTable dt = new DataTable();
+            using (SqlConnection conn = new SqlConnection(ConnectionString))
+            using (SqlCommand cmd = new SqlCommand(sql, conn))
+            {
+                if (parameters != null && parameters.Length > 0)
+                    cmd.Parameters.AddRange(parameters);
+
+                using (SqlDataAdapter adapter = 
