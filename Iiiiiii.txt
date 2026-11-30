@@ -1,185 +1,53 @@
 using System;
-using System.Configuration;
-using System.Data;
-using System.Data.SqlClient;
+using System.Drawing;
+using System.Windows.Forms;
 
 namespace BikeRentalApp
 {
-    public static class DatabaseHelper
+    public class MainForm : Form
     {
-        public static string ConnectionString =>
-            ConfigurationManager.ConnectionStrings["BikeRentalConn"].ConnectionString;
-
-        public static DataTable ExecuteQuery(string sql, params SqlParameter[] parameters)
+        public MainForm()
         {
-            DataTable dt = new DataTable();
-            using (SqlConnection conn = new SqlConnection(ConnectionString))
-            using (SqlCommand cmd = new SqlCommand(sql, conn))
-            {
-                if (parameters != null && parameters.Length > 0)
-                    cmd.Parameters.AddRange(parameters);
+            Text = "АИС «Пункт велопроката» — Седов А.Д. (03327)";
+            Size = new Size(520, 380);
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
 
-                using (SqlDataAdapter adapter = new SqlDataAdapter(cmd))
-                {
-                    adapter.Fill(dt);
-                }
-            }
-            return dt;
+            Label lblTitle = new Label
+            {
+                Text = "Информационная система велопроката",
+                Font = new Font("Segoe UI", 14, FontStyle.Bold),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Dock = DockStyle.Top,
+                Height = 60
+            };
+
+            Button btnDirectories = CreateMenuButton("Справочники системы (CRUD)", 80);
+            btnDirectories.Click += (s, e) => new DirectoriesForm().ShowDialog();
+
+            Button btnRentals = CreateMenuButton("Оформление выдачи и возврата велосипедов", 150);
+            btnRentals.Click += (s, e) => new RentalForm().ShowDialog();
+
+            Button btnReports = CreateMenuButton("Отчеты и статистика проката", 220);
+            btnReports.Click += (s, e) => new ReportsForm().ShowDialog();
+
+            Button btnExit = CreateMenuButton("Выход", 290);
+            btnExit.Click += (s, e) => Close();
+
+            Controls.AddRange(new Control[] { lblTitle, btnDirectories, btnRentals, btnReports, btnExit });
         }
 
-        public static int ExecuteNonQuery(string sql, params SqlParameter[] parameters)
+        private Button CreateMenuButton(string text, int top)
         {
-            using (SqlConnection conn = new SqlConnection(ConnectionString))
-            using (SqlCommand cmd = new SqlCommand(sql, conn))
+            return new Button
             {
-                if (parameters != null && parameters.Length > 0)
-                    cmd.Parameters.AddRange(parameters);
-
-                conn.Open();
-                return cmd.ExecuteNonQuery();
-            }
-        }
-
-        // Выдача велосипеда в транзакции (создание аренды + смена статуса велосипеда)
-        public static void StartRentalTransaction(int clientId, int bicycleId, int tariffId, int startStationId, DateTime startTime)
-        {
-            using (SqlConnection conn = new SqlConnection(ConnectionString))
-            {
-                conn.Open();
-                using (SqlTransaction tran = conn.BeginTransaction())
-                {
-                    try
-                    {
-                        string checkSql = "SELECT ConditionStatus FROM Bicycles WHERE BicycleID = @BikeID";
-                        using (SqlCommand checkCmd = new SqlCommand(checkSql, conn, tran))
-                        {
-                            checkCmd.Parameters.AddWithValue("@BikeID", bicycleId);
-                            string status = Convert.ToString(checkCmd.ExecuteScalar());
-                            if (status != "Доступен")
-                                throw new InvalidOperationException("Выбранный велосипед недоступен для выдачи.");
-                        }
-
-                        string insertSql = @"
-                            INSERT INTO Rentals (ClientID, BicycleID, TariffID, StartStationID, StartTime, RentalStatus)
-                            VALUES (@ClientID, @BicycleID, @TariffID, @StartStationID, @StartTime, N'Активна')";
-                        using (SqlCommand insCmd = new SqlCommand(insertSql, conn, tran))
-                        {
-                            insCmd.Parameters.AddWithValue("@ClientID", clientId);
-                            insCmd.Parameters.AddWithValue("@BicycleID", bicycleId);
-                            insCmd.Parameters.AddWithValue("@TariffID", tariffId);
-                            insCmd.Parameters.AddWithValue("@StartStationID", startStationId);
-                            insCmd.Parameters.AddWithValue("@StartTime", startTime);
-                            insCmd.ExecuteNonQuery();
-                        }
-
-                        string updateBikeSql = "UPDATE Bicycles SET ConditionStatus = N'В прокате' WHERE BicycleID = @BicycleID";
-                        using (SqlCommand updCmd = new SqlCommand(updateBikeSql, conn, tran))
-                        {
-                            updCmd.Parameters.AddWithValue("@BicycleID", bicycleId);
-                            updCmd.ExecuteNonQuery();
-                        }
-
-                        tran.Commit();
-                    }
-                    catch
-                    {
-                        tran.Rollback();
-                        throw;
-                    }
-                }
-            }
-        }
-
-        // Возврат велосипеда на любую станцию с расчетом стоимости и округлением времени в транзакции
-        public static decimal CompleteRentalTransaction(int rentalId, int endStationId, DateTime endTime, out int actualMin, out int roundedMin)
-        {
-            using (SqlConnection conn = new SqlConnection(ConnectionString))
-            {
-                conn.Open();
-                using (SqlTransaction tran = conn.BeginTransaction())
-                {
-                    try
-                    {
-                        string infoSql = @"
-                            SELECT r.BicycleID, r.StartTime, t.PricePerUnit, t.RoundingStepMinutes
-                            FROM Rentals r
-                            INNER JOIN Tariffs t ON r.TariffID = t.TariffID
-                            WHERE r.RentalID = @RentalID AND r.RentalStatus = N'Активна'";
-
-                        int bicycleId;
-                        DateTime startTime;
-                        decimal pricePerUnit;
-                        int stepMinutes;
-
-                        using (SqlCommand infoCmd = new SqlCommand(infoSql, conn, tran))
-                        {
-                            infoCmd.Parameters.AddWithValue("@RentalID", rentalId);
-                            using (SqlDataReader reader = infoCmd.ExecuteReader())
-                            {
-                                if (!reader.Read())
-                                    throw new InvalidOperationException("Активная аренда не найдена.");
-
-                                bicycleId = reader.GetInt32(0);
-                                startTime = reader.GetDateTime(1);
-                                pricePerUnit = reader.GetDecimal(2);
-                                stepMinutes = reader.GetInt32(3);
-                            }
-                        }
-
-                        if (endTime < startTime)
-                            throw new ArgumentException("Время возврата не может быть меньше времени выдачи.");
-
-                        actualMin = (int)Math.Ceiling((endTime - startTime).TotalMinutes);
-                        if (actualMin <= 0) actualMin = 1;
-
-                        int units = (int)Math.Ceiling((double)actualMin / stepMinutes);
-                        roundedMin = units * stepMinutes;
-                        decimal totalCost = units * pricePerUnit;
-
-                        string updRentalSql = @"
-                            UPDATE Rentals
-                            SET EndStationID = @EndStationID,
-                                EndTime = @EndTime,
-                                ActualMinutes = @ActualMin,
-                                RoundedMinutes = @RoundedMin,
-                                TotalCost = @TotalCost,
-                                RentalStatus = N'Завершена'
-                            WHERE RentalID = @RentalID";
-
-                        using (SqlCommand updRentalCmd = new SqlCommand(updRentalSql, conn, tran))
-                        {
-                            updRentalCmd.Parameters.AddWithValue("@EndStationID", endStationId);
-                            updRentalCmd.Parameters.AddWithValue("@EndTime", endTime);
-                            updRentalCmd.Parameters.AddWithValue("@ActualMin", actualMin);
-                            updRentalCmd.Parameters.AddWithValue("@RoundedMin", roundedMin);
-                            updRentalCmd.Parameters.AddWithValue("@TotalCost", totalCost);
-                            updRentalCmd.Parameters.AddWithValue("@RentalID", rentalId);
-                            updRentalCmd.ExecuteNonQuery();
-                        }
-
-                        string updBikeSql = @"
-                            UPDATE Bicycles
-                            SET CurrentStationID = @EndStationID,
-                                ConditionStatus = N'Доступен'
-                            WHERE BicycleID = @BicycleID";
-
-                        using (SqlCommand updBikeCmd = new SqlCommand(updBikeSql, conn, tran))
-                        {
-                            updBikeCmd.Parameters.AddWithValue("@EndStationID", endStationId);
-                            updBikeCmd.Parameters.AddWithValue("@BicycleID", bicycleId);
-                            updBikeCmd.ExecuteNonQuery();
-                        }
-
-                        tran.Commit();
-                        return totalCost;
-                    }
-                    catch
-                    {
-                        tran.Rollback();
-                        throw;
-                    }
-                }
-            }
+                Text = text,
+                Font = new Font("Segoe UI", 10),
+                Size = new Size(420, 48),
+                Location = new Point(45, top)
+            };
         }
     }
 }
