@@ -1,183 +1,54 @@
 using System;
-using System.Data;
-using System.Data.SqlClient;
 using System.Drawing;
 using System.Windows.Forms;
 
 namespace BikeRentalApp
 {
-    public class RentalForm : Form
+    public class MainForm : Form
     {
-        private ComboBox cmbClient, cmbStartStation, cmbBicycle, cmbTariff;
-        private ComboBox cmbActiveRental, cmbEndStation;
-        private DateTimePicker dtpStart, dtpEnd;
-        private DataGridView dgvActive;
-
-        public RentalForm()
+        public MainForm()
         {
-            Text = "Оформление выдачи и возврата велосипедов (с расчетом и округлением)";
-            Size = new Size(1000, 650);
-            StartPosition = FormStartPosition.CenterParent;
+            Text = "АИС «Пункт велопроката» — Седов А.Д. (03327)";
+            Size = new Size(520, 380);
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
 
-            GroupBox grpIssue = new GroupBox { Text = "1. Выдача велосипеда в прокат", Location = new Point(15, 15), Size = new Size(460, 260) };
-            cmbClient = AddLabeledCombo(grpIssue, "Клиент:", 30);
-            cmbStartStation = AddLabeledCombo(grpIssue, "Станция выдачи:", 70);
-            cmbStartStation.SelectedIndexChanged += (s, e) => LoadAvailableBikes();
-            cmbBicycle = AddLabeledCombo(grpIssue, "Велосипед:", 110);
-            cmbTariff = AddLabeledCombo(grpIssue, "Тариф:", 150);
-
-            Label lblStart = new Label { Text = "Время старта:", Location = new Point(15, 193), AutoSize = true };
-            dtpStart = new DateTimePicker { Location = new Point(145, 190), Width = 180, Format = DateTimePickerFormat.Custom, CustomFormat = "dd.MM.yyyy HH:mm" };
-            Button btnIssue = new Button { Text = "Выдать", Location = new Point(335, 188), Size = new Size(105, 30) };
-            btnIssue.Click += BtnIssue_Click;
-            grpIssue.Controls.AddRange(new Control[] { lblStart, dtpStart, btnIssue });
-
-            GroupBox grpReturn = new GroupBox { Text = "2. Возврат велосипеда на любую станцию", Location = new Point(495, 15), Size = new Size(470, 260) };
-            cmbActiveRental = AddLabeledCombo(grpReturn, "Активная аренда:", 35);
-            cmbEndStation = AddLabeledCombo(grpReturn, "Станция возврата:", 85);
-
-            Label lblEnd = new Label { Text = "Время возврата:", Location = new Point(15, 138), AutoSize = true };
-            dtpEnd = new DateTimePicker { Location = new Point(145, 135), Width = 295, Format = DateTimePickerFormat.Custom, CustomFormat = "dd.MM.yyyy HH:mm" };
-            Button btnReturn = new Button { Text = "Завершить прокат и рассчитать стоимость", Location = new Point(15, 185), Size = new Size(425, 38) };
-            btnReturn.Click += BtnReturn_Click;
-            grpReturn.Controls.AddRange(new Control[] { lblEnd, dtpEnd, btnReturn });
-
-            dgvActive = new DataGridView
+            Label lblTitle = new Label
             {
-                Location = new Point(15, 290),
-                Size = new Size(950, 305),
-                ReadOnly = true,
-                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-                SelectionMode = DataGridViewSelectionMode.FullRowSelect
+                Text = "Информационная система велопроката",
+                Font = new Font("Segoe UI", 14, FontStyle.Bold),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Dock = DockStyle.Top,
+                Height = 60
             };
 
-            Controls.AddRange(new Control[] { grpIssue, grpReturn, dgvActive });
-            LoadAllLists();
+            Button btnDirectories = CreateMenuButton("Справочники системы (CRUD)", 80);
+            btnDirectories.Click += (s, e) => new DirectoriesForm().ShowDialog();
+
+            Button btnRentals = CreateMenuButton("Оформление выдачи и возврата велосипедов", 150);
+            btnRentals.Click += (s, e) => new RentalForm().ShowDialog();
+
+            Button btnReports = CreateMenuButton("Отчеты и статистика проката", 220);
+            btnReports.Click += (s, e) => new ReportsForm().ShowDialog();
+
+            Button btnExit = CreateMenuButton("Выход", 290);
+            btnExit.Click += (s, e) => Close();
+
+            Controls.AddRange(new Control[] { lblTitle, btnDirectories, btnRentals, btnReports, btnExit });
         }
 
-        private ComboBox AddLabeledCombo(Control parent, string labelText, int top)
+        private Button CreateMenuButton(string text, int top)
         {
-            Label lbl = new Label { Text = labelText, Location = new Point(15, top + 3), AutoSize = true };
-            ComboBox cmb = new ComboBox { Location = new Point(145, top), Width = 295, DropDownStyle = ComboBoxStyle.DropDownList };
-            parent.Controls.Add(lbl);
-            parent.Controls.Add(cmb);
-            return cmb;
-        }
-
-        private void LoadAllLists()
-        {
-            cmbClient.DataSource = DatabaseHelper.ExecuteQuery("SELECT ClientID, FullName FROM Clients ORDER BY FullName");
-            cmbClient.DisplayMember = "FullName";
-            cmbClient.ValueMember = "ClientID";
-
-            DataTable dtStations1 = DatabaseHelper.ExecuteQuery("SELECT StationID, StationName FROM Stations WHERE IsActive = 1");
-            cmbStartStation.DataSource = dtStations1;
-            cmbStartStation.DisplayMember = "StationName";
-            cmbStartStation.ValueMember = "StationID";
-
-            DataTable dtStations2 = dtStations1.Copy();
-            cmbEndStation.DataSource = dtStations2;
-            cmbEndStation.DisplayMember = "StationName";
-            cmbEndStation.ValueMember = "StationID";
-
-            cmbTariff.DataSource = DatabaseHelper.ExecuteQuery(
-                "SELECT TariffID, TariffName + N' (' + CAST(PricePerUnit AS NVARCHAR) + N' руб / ' + CAST(RoundingStepMinutes AS NVARCHAR) + N' мин)' AS DisplayName FROM Tariffs");
-            cmbTariff.DisplayMember = "DisplayName";
-            cmbTariff.ValueMember = "TariffID";
-
-            LoadAvailableBikes();
-            LoadActiveRentals();
-        }
-
-        private void LoadAvailableBikes()
-        {
-            if (cmbStartStation.SelectedValue == null || cmbStartStation.SelectedValue is DataRowView) return;
-            int stationId = Convert.ToInt32(cmbStartStation.SelectedValue);
-
-            string sql = @"
-                SELECT b.BicycleID, b.InventoryNumber + N' — ' + m.ModelName AS BikeInfo
-                FROM Bicycles b
-                INNER JOIN Models m ON b.ModelID = m.ModelID
-                WHERE b.CurrentStationID = @StationID AND b.ConditionStatus = N'Доступен'";
-
-            cmbBicycle.DataSource = DatabaseHelper.ExecuteQuery(sql, new SqlParameter("@StationID", stationId));
-            cmbBicycle.DisplayMember = "BikeInfo";
-            cmbBicycle.ValueMember = "BicycleID";
-        }
-
-        private void LoadActiveRentals()
-        {
-            string activeSql = @"
-                SELECT r.RentalID,
-                       N'№' + CAST(r.RentalID AS NVARCHAR) + N': ' + c.FullName + N' (' + b.InventoryNumber + N')' AS RentalTitle
-                FROM Rentals r
-                INNER JOIN Clients c ON r.ClientID = c.ClientID
-                INNER JOIN Bicycles b ON r.BicycleID = b.BicycleID
-                WHERE r.RentalStatus = N'Активна'";
-
-            cmbActiveRental.DataSource = DatabaseHelper.ExecuteQuery(activeSql);
-            cmbActiveRental.DisplayMember = "RentalTitle";
-            cmbActiveRental.ValueMember = "RentalID";
-
-            dgvActive.DataSource = DatabaseHelper.ExecuteQuery("SELECT * FROM vw_RentalReport ORDER BY RentalID DESC");
-        }
-
-        private void BtnIssue_Click(object sender, EventArgs e)
-        {
-            if (cmbClient.SelectedValue == null || cmbBicycle.SelectedValue == null || cmbTariff.SelectedValue == null)
+            return new Button
             {
-                MessageBox.Show("Заполните все поля: выберите клиента, доступный велосипед на станции и тариф.", "Валидация", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            try
-            {
-                DatabaseHelper.StartRentalTransaction(
-                    Convert.ToInt32(cmbClient.SelectedValue),
-                    Convert.ToInt32(cmbBicycle.SelectedValue),
-                    Convert.ToInt32(cmbTariff.SelectedValue),
-                    Convert.ToInt32(cmbStartStation.SelectedValue),
-                    dtpStart.Value);
-
-                MessageBox.Show("Велосипед успешно выдан клиенту!", "Выдача оформлена", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                LoadAvailableBikes();
-                LoadActiveRentals();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Ошибка при выдаче велосипеда: " + ex.Message, "Ошибка транзакции", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        private void BtnReturn_Click(object sender, EventArgs e)
-        {
-            if (cmbActiveRental.SelectedValue == null || cmbEndStation.SelectedValue == null)
-            {
-                MessageBox.Show("Выберите активную аренду и станцию возврата.", "Валидация", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            try
-            {
-                int rentalId = Convert.ToInt32(cmbActiveRental.SelectedValue);
-                int endStationId = Convert.ToInt32(cmbEndStation.SelectedValue);
-
-                decimal cost = DatabaseHelper.CompleteRentalTransaction(rentalId, endStationId, dtpEnd.Value, out int actMin, out int rndMin);
-
-                MessageBox.Show(
-                    $"Прокат успешно завершен!\n" +
-                    $"Фактическое время: {actMin} мин.\n" +
-                    $"Округленное время по тарифу: {rndMin} мин.\n" +
-                    $"Итоговая сумма к оплате: {cost:F2} руб.",
-                    "Расчет выполнен", MessageBoxButtons.OK, MessageBoxIcon.Information);
-
-                LoadAvailableBikes();
-                LoadActiveRentals();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Ошибка завершения аренды: " + ex.Message, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+                Text = text,
+                Font = new Font("Segoe UI", 10),
+                Size = new Size(420, 48),
+                Location = new Point(45, top)
+            };
         }
     }
 }
+
